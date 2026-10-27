@@ -9,7 +9,7 @@ UN1CA: this patch is not complete! Please check unica/mods/pif/customize.sh for 
  ...grityHooks$$ExternalSyntheticLambda0.smali |   30 +
  .../mesalabs/unica/PlayIntegrityHooks$1.smali |   79 ++
  .../mesalabs/unica/PlayIntegrityHooks.smali   | 1048 +++++++++++++++++
- 4 files changed, 1159 insertions(+)
+ 4 files changed, 1217 insertions(+)
  create mode 100644 smali_classes6/io/mesalabs/unica/PlayIntegrityHooks$$ExternalSyntheticLambda0.smali
  create mode 100644 smali_classes6/io/mesalabs/unica/PlayIntegrityHooks$1.smali
  create mode 100644 smali_classes6/io/mesalabs/unica/PlayIntegrityHooks.smali
@@ -153,7 +153,7 @@ new file mode 100644
 index 00000000..dc87c586
 --- /dev/null
 +++ b/smali_classes6/io/mesalabs/unica/PlayIntegrityHooks.smali
-@@ -0,0 +1,1082 @@
+@@ -0,0 +1,1142 @@
 +.class public final Lio/mesalabs/unica/PlayIntegrityHooks;
 +.super Ljava/lang/Object;
 +.source "PlayIntegrityHooks.java"
@@ -172,9 +172,9 @@ index 00000000..dc87c586
 +
 +.field private static final blacklist PIF_DEVICE:Ljava/lang/String; = "null"
 +
-+.field private static final blacklist PIF_DEVICE_INITIAL_SDK_INT:Ljava/lang/String; = "null"
++.field private static final blacklist PIF_DEVICE_INITIAL_SDK_INT:Ljava/lang/String; = "37"
 +
-+.field private static final blacklist PIF_FINGERPRINT:Ljava/lang/String; = "google/shiba_beta/shiba:CANARY/ZP11.260717.006/16004061:user/release-keys"
++.field private static final blacklist PIF_FINGERPRINT:Ljava/lang/String; = "google/kodiak_beta/kodiak:17/DP11.261109.008.A1/17161117:user/release-keys"
 +
 +.field private static final blacklist PIF_ID:Ljava/lang/String; = "null"
 +
@@ -188,9 +188,9 @@ index 00000000..dc87c586
 +
 +.field private static final blacklist PIF_RELEASE:Ljava/lang/String; = "null"
 +
-+.field private static final blacklist PIF_SECURITY_PATCH:Ljava/lang/String; = "null"
++.field private static final blacklist PIF_SECURITY_PATCH:Ljava/lang/String; = "2026-11-05"
 +
-+.field private static final blacklist PIF_VERSION:Ljava/lang/String; = "20260806"
++.field private static final blacklist PIF_VERSION:Ljava/lang/String; = "20261109"
 +
 +.field private static final blacklist TAG:Ljava/lang/String; = "PlayIntegrityHooks"
 +
@@ -503,7 +503,9 @@ index 00000000..dc87c586
 +.end method
 +
 +.method public static blacklist setProps(Landroid/content/Context;)V
-+    .locals 2
++    .locals 3
++
++    move-object v2, p0
 +
 +    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
 +
@@ -545,7 +547,7 @@ index 00000000..dc87c586
 +
 +    if-eqz v0, :cond_2
 +
-+    invoke-static {}, Lio/mesalabs/unica/PlayIntegrityHooks;->shouldTryToCertifyDevice()Z
++    invoke-static {v2}, Lio/mesalabs/unica/PlayIntegrityHooks;->shouldTryToCertifyDevice(Landroid/content/Context;)Z
 +
 +    move-result p0
 +
@@ -568,7 +570,9 @@ index 00000000..dc87c586
 +
 +    if-eqz p0, :cond_3
 +
-+    invoke-static {}, Lio/mesalabs/unica/PlayIntegrityHooks;->spoofBuildGms()V
++    const-string p0, "Not spoofing build for Play Store: the fingerprint must not show to com.android.vending"
++
++    invoke-static {p0}, Lio/mesalabs/unica/PlayIntegrityHooks;->dlog(Ljava/lang/String;)V
 +
 +    :cond_3
 +    :goto_0
@@ -576,7 +580,7 @@ index 00000000..dc87c586
 +.end method
 +
 +.method private static blacklist setVersionFieldInt(Ljava/lang/String;I)V
-+    .locals 2
++    .locals 5
 +
 +    :try_start_0
 +    const-class v0, Landroid/os/Build$VERSION;
@@ -589,13 +593,31 @@ index 00000000..dc87c586
 +
 +    invoke-virtual {v0, v1}, Ljava/lang/reflect/Field;->setAccessible(Z)V
 +
-+    invoke-static {p1}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
++    const-class v2, Ljava/lang/reflect/Field;
 +
-+    move-result-object p1
++    const-string v3, "offset"
 +
-+    const/4 v1, 0x0
++    invoke-virtual {v2, v3}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
 +
-+    invoke-virtual {v0, v1, p1}, Ljava/lang/reflect/Field;->set(Ljava/lang/Object;Ljava/lang/Object;)V
++    move-result-object v2
++
++    invoke-virtual {v2, v1}, Ljava/lang/reflect/Field;->setAccessible(Z)V
++
++    invoke-virtual {v2, v0}, Ljava/lang/reflect/Field;->getInt(Ljava/lang/Object;)I
++
++    move-result v2
++
++    int-to-long v2, v2
++
++    invoke-virtual {v0}, Ljava/lang/reflect/Field;->getDeclaringClass()Ljava/lang/Class;
++
++    move-result-object v4
++
++    invoke-static {}, Lsun/misc/Unsafe;->getUnsafe()Lsun/misc/Unsafe;
++
++    move-result-object v1
++
++    invoke-virtual {v1, v4, v2, v3, p1}, Lsun/misc/Unsafe;->putInt(Ljava/lang/Object;JI)V
 +
 +    const/4 p1, 0x0
 +
@@ -629,7 +651,7 @@ index 00000000..dc87c586
 +.end method
 +
 +.method private static blacklist setVersionFieldString(Ljava/lang/String;Ljava/lang/String;)V
-+    .locals 2
++    .locals 5
 +
 +    :try_start_0
 +    const-class v0, Landroid/os/Build$VERSION;
@@ -642,9 +664,31 @@ index 00000000..dc87c586
 +
 +    invoke-virtual {v0, v1}, Ljava/lang/reflect/Field;->setAccessible(Z)V
 +
-+    const/4 v1, 0x0
++    const-class v2, Ljava/lang/reflect/Field;
 +
-+    invoke-virtual {v0, v1, p1}, Ljava/lang/reflect/Field;->set(Ljava/lang/Object;Ljava/lang/Object;)V
++    const-string v3, "offset"
++
++    invoke-virtual {v2, v3}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
++
++    move-result-object v2
++
++    invoke-virtual {v2, v1}, Ljava/lang/reflect/Field;->setAccessible(Z)V
++
++    invoke-virtual {v2, v0}, Ljava/lang/reflect/Field;->getInt(Ljava/lang/Object;)I
++
++    move-result v2
++
++    int-to-long v2, v2
++
++    invoke-virtual {v0}, Ljava/lang/reflect/Field;->getDeclaringClass()Ljava/lang/Class;
++
++    move-result-object v4
++
++    invoke-static {}, Lsun/misc/Unsafe;->getUnsafe()Lsun/misc/Unsafe;
++
++    move-result-object v1
++
++    invoke-virtual {v1, v4, v2, v3, p1}, Lsun/misc/Unsafe;->putObject(Ljava/lang/Object;JLjava/lang/Object;)V
 +
 +    const/4 p1, 0x0
 +
@@ -764,7 +808,7 @@ index 00000000..dc87c586
 +    return v2
 +.end method
 +
-+.method private static blacklist shouldTryToCertifyDevice()Z
++.method private static blacklist shouldTryToCertifyDevice(Landroid/content/Context;)Z
 +    .locals 4
 +
 +    invoke-static {}, Landroid/app/Application;->getProcessName()Ljava/lang/String;
@@ -790,14 +834,12 @@ index 00000000..dc87c586
 +    :cond_0
 +
 +    # k4: no spoofing while the device is not provisioned (setup wizard / FRP account verification), so a real
-+    # Google sign-in there is not rejected ("unable to sign in due to an unknown error")
-+    invoke-static {}, Landroid/app/ActivityThread;->currentApplication()Landroid/app/Application;
++    # Google sign-in there is not rejected ("unable to sign in due to an unknown error").
++    # p0 is the app Context from Instrumentation.newApplication: ActivityThread.currentApplication() is still null there
++    if-eqz p0, :cond_k4_prov
 +
-+    move-result-object v2
-+
-+    if-eqz v2, :cond_k4_prov
-+
-+    invoke-virtual {v2}, Landroid/app/Application;->getContentResolver()Landroid/content/ContentResolver;
++    :try_start_k4
++    invoke-virtual {p0}, Landroid/content/Context;->getContentResolver()Landroid/content/ContentResolver;
 +
 +    move-result-object v2
 +
@@ -808,6 +850,8 @@ index 00000000..dc87c586
 +    invoke-static {v2, v3, v0}, Landroid/provider/Settings$Global;->getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I
 +
 +    move-result v2
++    :try_end_k4
++    .catch Ljava/lang/Exception; {:try_start_k4 .. :try_end_k4} :cond_k4_prov
 +
 +    if-nez v2, :cond_k4_prov
 +
@@ -1131,7 +1175,7 @@ index 00000000..dc87c586
 +    :cond_7
 +    const-string v0, "persist.sys.pif.fingerprint"
 +
-+    const-string v2, "google/shiba_beta/shiba:CANARY/ZP11.260717.006/16004061:user/release-keys"
++    const-string v2, "google/kodiak_beta/kodiak:17/DP11.261109.008.A1/17161117:user/release-keys"
 +
 +    invoke-static {v0, v2}, Landroid/os/SemSystemProperties;->get(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
 +
@@ -1166,7 +1210,9 @@ index 00000000..dc87c586
 +    :cond_8
 +    const-string v0, "persist.sys.pif.security_patch"
 +
-+    invoke-static {v0, v1}, Landroid/os/SemSystemProperties;->get(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
++    const-string v2, "2026-11-05"
++
++    invoke-static {v0, v2}, Landroid/os/SemSystemProperties;->get(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
 +
 +    move-result-object v0
 +
@@ -1199,7 +1245,9 @@ index 00000000..dc87c586
 +    :cond_9
 +    const-string v0, "persist.sys.pif.first_api_level"
 +
-+    invoke-static {v0, v1}, Landroid/os/SemSystemProperties;->get(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
++    const-string v2, "37"
++
++    invoke-static {v0, v2}, Landroid/os/SemSystemProperties;->get(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
 +
 +    move-result-object v0
 +
@@ -1227,13 +1275,25 @@ index 00000000..dc87c586
 +
 +    const-string v1, "DEVICE_INITIAL_SDK_INT"
 +
++    :try_start_sdk
 +    invoke-static {v0}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
 +
 +    move-result v0
++    :try_end_sdk
++    .catch Ljava/lang/NumberFormatException; {:try_start_sdk .. :try_end_sdk} :catch_sdk
 +
 +    invoke-static {v1, v0}, Lio/mesalabs/unica/PlayIntegrityHooks;->setVersionFieldInt(Ljava/lang/String;I)V
 +
 +    :cond_a
++    return-void
++
++    :catch_sdk
++    move-exception v0
++
++    const-string v0, "Invalid DEVICE_INITIAL_SDK_INT"
++
++    invoke-static {v0}, Lio/mesalabs/unica/PlayIntegrityHooks;->dlog(Ljava/lang/String;)V
++
 +    return-void
 +.end method
 -- 
