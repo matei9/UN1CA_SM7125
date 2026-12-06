@@ -4,29 +4,12 @@ Date: Tue, 3 Nov 2026 16:09:57 +0800
 Subject: [PATCH] Allow all apps in Dual Messenger
 
 ---
- AndroidManifest.xml                           |   5 +
  .../da/daagent/provider/DualAppProvider.smali |  33 ----
  .../da/daagent/provider/WhiteListApps.smali   | 179 +++++++-----------
  .../receiver/DualAppIntentReceiver.smali      |  22 ++-
  .../android/da/daagent/utils/DAUtility.smali  |  50 +----
- 5 files changed, 103 insertions(+), 186 deletions(-)
+ 4 files changed, 98 insertions(+), 186 deletions(-)
 
-diff --git a/AndroidManifest.xml b/AndroidManifest.xml
-index e349953..f840065 100644
---- a/AndroidManifest.xml
-+++ b/AndroidManifest.xml
-@@ -60,6 +60,11 @@
-                 <action android:name="android.intent.action.LOCALE_CHANGED"/>
-                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
-             </intent-filter>
-+            <intent-filter android:priority="1000">
-+                <action android:name="android.intent.action.PACKAGE_ADDED"/>
-+                <action android:name="android.intent.action.PACKAGE_REMOVED"/>
-+                <data android:scheme="package"/>
-+            </intent-filter>
-         </receiver>
-         <receiver android:enabled="true" android:exported="true" android:name="com.samsung.android.da.daagent.receiver.DualAppBackupAndRestoreReceiver" android:permission="com.wssnps.permission.COM_WSSNPS">
-             <intent-filter android:priority="1000">
 diff --git a/smali/com/samsung/android/da/daagent/provider/DualAppProvider.smali b/smali/com/samsung/android/da/daagent/provider/DualAppProvider.smali
 index 690d572..7ec4133 100644
 --- a/smali/com/samsung/android/da/daagent/provider/DualAppProvider.smali
