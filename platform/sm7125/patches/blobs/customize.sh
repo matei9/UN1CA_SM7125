@@ -132,9 +132,7 @@ PY
     ADD_TO_WORK_DIR "a73xqxx" "vendor" "lib64/vendor.samsung.hardware.light-V1-ndk_platform.so"
     LOG_STEP_OUT
 
-    LOG_STEP_IN "- Adding A36 SystemUI for optical fingerprint support"
-    ADD_TO_WORK_DIR "a36xqnaxx" "system_ext" "priv-app/SystemUI/SystemUI.apk" 0 0 644 "u:object_r:system_file:s0"
-    DECODE_APK "system_ext" "priv-app/SystemUI/SystemUI.apk"
-    cp "$MODPATH/rounded.xml" "$APKTOOL_DIR/system_ext/priv-app/SystemUI/SystemUI.apk/res/drawable/rounded.xml"
-    LOG_STEP_OUT
+    # The source (S23 One UI 9) SystemUI is kept: optical FOD support is patched into it
+    # in place (unica/patches/product_feature + platform/sm7125/patches/fingerprint), which
+    # also keeps Samsung's live blur pipeline intact.
 fi

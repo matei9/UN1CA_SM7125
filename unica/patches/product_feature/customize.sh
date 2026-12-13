@@ -287,6 +287,263 @@ if [[ "$SOURCE_FINGERPRINT_CONFIG_SENSOR" != "$TARGET_FINGERPRINT_CONFIG_SENSOR"
             if [[ "$(GET_FINGERPRINT_SENSOR_TYPE "$TARGET_FINGERPRINT_CONFIG_SENSOR")" == "optical" ]]; then
                 SOURCE_FINGERPRINT_CONFIG_SENSOR="google_touch_display_optical,settings=3"
 
+                if [[ "$TARGET_PLATFORM" == "sm7125" ]] && \
+                        [ "$SOURCE_PLATFORM_SDK_VERSION" -ge "37" ]; then
+                DECODE_APK "system" "system/framework/framework.jar"
+                DECODE_APK "system" "system/framework/services.jar"
+                DECODE_APK "system" "system/priv-app/BiometricSetting/BiometricSetting.apk"
+                DECODE_APK "system_ext" "priv-app/SystemUI/SystemUI.apk"
+                python3 - "$APKTOOL_DIR" <<'PYEOF' || ABORT "Failed to apply ultrasonic -> optical fingerprint patches"
+import glob, re, sys
+apk = sys.argv[1]
+def one(pat):
+    hits = glob.glob(apk + "/" + pat)
+    assert len(hits) == 1, pat
+    return hits[0]
+def method(s, sig):
+    m = re.search(r"\.method [^\n]*?\b%s\n.*?\n\.end method" % re.escape(sig), s, re.S)
+    assert m, sig
+    return m
+
+# HIDL -> AIDL sensor type: position 2 (in-display) is compiled as UNDER_DISPLAY_ULTRASONIC (2); the A52s HIDL
+# sensor is UNDER_DISPLAY_OPTICAL (3). BiometricSetting/SystemUI/services pick the optical paths from isOpticalType()
+f = one("system/framework/framework.jar/smali*/android/hardware/fingerprint/HidlFingerprintSensorConfig.smali")
+s = open(f).read()
+m = method(s, "mapHidlToAidlSensorConfiguration(Landroid/content/Context;)V")
+body = m.group(0)
+assert "Landroid/hardware/fingerprint/FingerprintManager;->semGetSensorPosition()I" in body, "HidlFingerprintSensorConfig position source"
+pm = re.search(r"\n    const/4 (v\d+), 0x2\n\n    if-eq (v\d+), \1, (:cond_\w+)\n", body)
+assert pm and len(re.findall(r"\n    const/4 v\d+, 0x2\n\n    if-eq ", body)) == 1, "HidlFingerprintSensorConfig in-display branch"
+reg, pos, lbl = pm.groups()
+st = "Landroid/hardware/fingerprint/HidlFingerprintSensorConfig;->sensorType:B"
+assert re.search(r"\n    %s\n    iput-byte %s, p0, %s\n" % (re.escape(lbl), reg, re.escape(st)), body), "HidlFingerprintSensorConfig ultrasonic mapping"
+assert "\n    :goto_0\n" in body, "HidlFingerprintSensorConfig goto_0"
+body = body[:pm.start()] + """
+    const/4 %s, 0x2
+
+    if-ne %s, %s, :cond_unica_not_udfps
+
+    const/4 %s, 0x3
+
+    iput-byte %s, p0, %s
+
+    goto :goto_0
+
+    :cond_unica_not_udfps
+""" % (reg, pos, reg, reg, reg, st) + body[pm.end():]
+open(f, "w").write(s[:m.start()] + body + s[m.end():])
+
+# The in-display position must stay 2 (it already is on an in-display source)
+f = one("system/framework/framework.jar/smali*/android/hardware/fingerprint/FingerprintManager.smali")
+s = open(f).read()
+s, n = re.subn(r"(\.method public static (?:\w+ )*semGetSensorPosition\(\)I\n\s+\.locals 1\n\n\s+)const/4 v0, 0x\d", r"\1const/4 v0, 0x2", s)
+assert n == 1, "FingerprintManager.semGetSensorPosition"
+open(f, "w").write(s)
+
+# Samsung sensor type: 1 = side, 2 = optical, 3 = ultrasonic
+f = one("system/framework/framework.jar/smali*/com/samsung/android/bio/fingerprint/SemFingerprintManager$Characteristics.smali")
+s = open(f).read()
+s, n = re.subn(r"(\.method public (?:\w+ )*getSensorType\(\)I\n\s+\.locals 0\n\n\s+)const/4 p0, 0x3\n", r"\1const/4 p0, 0x2\n", s)
+assert n == 1, "Characteristics.getSensorType"
+open(f, "w").write(s)
+
+# services: FP_FEATURE_SENSOR_IS_ULTRASONIC is compiled in as true while FP_FEATURE_SENSOR_IS_OPTICAL is read
+# from the floating feature; read the ultrasonic flag from the feature string the same way
+f = one("system/framework/services.jar/smali*/com/android/server/biometrics/SemBiometricFeature.smali")
+s = open(f).read()
+cls = "Lcom/android/server/biometrics/SemBiometricFeature;"
+pat = (r"\n    const-string/jumbo (v\d+), \"optical\"\n\n"
+       r"(?:    const-string/jumbo v\d+, \"SEC_FLOATING_FEATURE_BIOAUTH_CONFIG_FINGERPRINT_FEATURES\"\n\n)?"
+       r"    invoke-static \{(v\d+), \1\}, (L[^;]+;->m\(Ljava/lang/String;Ljava/lang/String;\)Z)\n\n"
+       r"    move-result \1\n\n    sput-boolean \1, %s->FP_FEATURE_SENSOR_IS_OPTICAL:Z\n\n    sput-boolean v\d+, %s->FP_FEATURE_SENSOR_IS_ULTRASONIC:Z\n") % (re.escape(cls), re.escape(cls))
+def services_ultrasonic(m):
+    r, key, helper = m.groups()
+    # the helper reads the floating feature named by the key register: make sure it is the fingerprint feature
+    writes = re.findall(r"\n    ([\w/-]+ %s, [^\n]*)" % key, s[:m.start()] + m.group(0))
+    assert writes and writes[-1] == "const-string/jumbo %s, \"SEC_FLOATING_FEATURE_BIOAUTH_CONFIG_FINGERPRINT_FEATURES\"" % key, \
+        "SemBiometricFeature feature key register"
+    return m.group(0)[:m.group(0).rindex("    sput-boolean")] + """    const-string/jumbo %s, "ultrasonic"
+
+    invoke-static {%s, %s}, %s
+
+    move-result %s
+
+    sput-boolean %s, %s->FP_FEATURE_SENSOR_IS_ULTRASONIC:Z
+""" % (r, key, r, helper, r, r, cls)
+s, n = re.subn(pat, services_ultrasonic, s)
+assert n == 1, "SemBiometricFeature.FP_FEATURE_SENSOR_IS_ULTRASONIC"
+open(f, "w").write(s)
+
+# BiometricSetting: same for Utils$Config (FP_FEATURE_SENSOR_IS_ULTRASONIC = true, OPTICAL read from the feature)
+f = one("system/priv-app/BiometricSetting/BiometricSetting.apk/smali*/com/samsung/android/biometrics/app/setting/Utils$Config.smali")
+s = open(f).read()
+cls = "Lcom/samsung/android/biometrics/app/setting/Utils$Config;"
+pat = (r"\n    sput-boolean v\d+, %s->FP_FEATURE_SENSOR_IS_ULTRASONIC:Z\n\n    const-string (v\d+), \"optical\"\n\n"
+       r"    invoke-virtual \{(v\d+), \1\}, Ljava/lang/String;->contains\(Ljava/lang/CharSequence;\)Z\n") % re.escape(cls)
+def bss_ultrasonic(m):
+    r, feat = m.groups()
+    return """
+    const-string %s, "ultrasonic"
+
+    invoke-virtual {%s, %s}, Ljava/lang/String;->contains(Ljava/lang/CharSequence;)Z
+
+    move-result %s
+
+    sput-boolean %s, %s->FP_FEATURE_SENSOR_IS_ULTRASONIC:Z
+""" % (r, feat, r, r, r, cls) + m.group(0)[m.group(0).index("\n    const-string"):]
+s, n = re.subn(pat, bss_ultrasonic, s)
+assert n == 1, "Utils$Config.FP_FEATURE_SENSOR_IS_ULTRASONIC"
+open(f, "w").write(s)
+
+# On screen-on, UdfpsKeyguardClient.onDisplayStateChanged only shows the lock screen icon of an optical sensor
+# when HBM is already on, i.e. when the screen was woken by a finger on the sensor: after a power-key wake the
+# icon stays hidden until the sensor is touched. Show it whenever the display turns on during keyguard auth.
+f = one("system/priv-app/BiometricSetting/BiometricSetting.apk/smali*/com/samsung/android/biometrics/app/setting/fingerprint/UdfpsKeyguardClient.smali")
+s = open(f).read()
+s, n = re.subn(r"(invoke-virtual \{p1\}, Lcom/samsung/android/biometrics/app/setting/DisplayStateManager;->isEnabledHbm\(\)Z\n\n\s+move-result p1\n\n\s+if-nez p1, (:cond_\d+)\n\n\s+)goto :goto_\d+\n",
+               lambda m: m.group(1) + "goto " + m.group(2) + "\n", s)
+assert n == 1, "UdfpsKeyguardClient.onDisplayStateChanged"
+open(f, "w").write(s)
+
+sysui = "system_ext/priv-app/SystemUI/SystemUI.apk/smali*/"
+# AuthController.updateUdfpsLocation() builds the UDFPS bounds from DeviceState's sensor geometry, which
+# CentralSurfacesImpl.start() fills from /sys/class/fingerprint/fingerprint/position. The HIDL sensor can register
+# before that runs; (re)compute the geometry whenever the bounds are recomputed. The setter is idempotent.
+f = one(sysui + "com/android/systemui/biometrics/AuthController.smali")
+s = open(f).read()
+cls = "Lcom/android/systemui/biometrics/AuthController;"
+assert "Lcom/android/systemui/util/DeviceState;->getInDisplayFingerprintHeight()I" in method(s, "updateUdfpsLocation()V").group(0), "updateUdfpsLocation geometry source"
+s, n = re.subn(r"(\.method public final updateUdfpsLocation\(\)V\n\s+\.locals [1-9]\d*\n)", lambda m: m.group(1) + """
+    move-object/from16 v0, p0
+
+    iget-object v0, v0, %s->mContext:Landroid/content/Context;
+
+    invoke-virtual {v0}, Landroid/content/Context;->getResources()Landroid/content/res/Resources;
+
+    move-result-object v0
+
+    invoke-virtual {v0}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+
+    move-result-object v0
+
+    invoke-static {v0}, Lcom/android/systemui/util/DeviceState;->setInDisplayFingerprintSensorPosition(Landroid/util/DisplayMetrics;)V
+""" % cls, s)
+assert n == 1, "AuthController.updateUdfpsLocation"
+assert "\n.field public final mContext:Landroid/content/Context;\n" in s, "AuthController.mContext"
+
+# AuthController.isUdfpsEnrolled() only reads mUdfpsEnrolledForUser, which handleEnrollmentsChanged() fills when
+# the enrollment broadcast finds the sensor in mFpProps. With a HIDL sensor the broadcast lands before the
+# "all authenticators registered" callback sets mFpProps, so the flag stays false. Fall back to FingerprintManager
+# and cache a positive answer.
+m = method(s, "isUdfpsEnrolled(I)Z")
+old = m.group(0)
+assert "mUdfpsEnrolledForUser" in old and "mUdfpsController" in old and old.count("\n    return") == 2, "isUdfpsEnrolled shape"
+assert "\n.field public final mFingerprintManager:Landroid/hardware/fingerprint/FingerprintManager;\n" in s, "AuthController.mFingerprintManager"
+s = s[:m.start()] + """.method public final isUdfpsEnrolled(I)Z
+    .locals 2
+
+    iget-object v0, p0, Lcom/android/systemui/biometrics/AuthController;->mUdfpsController:Lcom/android/systemui/biometrics/UdfpsController;
+
+    if-nez v0, :unica_no_udfps
+
+    const/4 p0, 0x0
+
+    return p0
+
+    :unica_no_udfps
+    iget-object v0, p0, Lcom/android/systemui/biometrics/AuthController;->mUdfpsEnrolledForUser:Landroid/util/SparseBooleanArray;
+
+    invoke-virtual {v0, p1}, Landroid/util/SparseBooleanArray;->get(I)Z
+
+    move-result v1
+
+    if-eqz v1, :unica_ask_fpm
+
+    return v1
+
+    :unica_ask_fpm
+    iget-object p0, p0, Lcom/android/systemui/biometrics/AuthController;->mFingerprintManager:Landroid/hardware/fingerprint/FingerprintManager;
+
+    invoke-virtual {p0, p1}, Landroid/hardware/fingerprint/FingerprintManager;->hasEnrolledTemplates(I)Z
+
+    move-result p0
+
+    if-eqz p0, :unica_done
+
+    const/4 v1, 0x1
+
+    invoke-virtual {v0, p1, v1}, Landroid/util/SparseBooleanArray;->put(IZ)V
+
+    :unica_done
+    return p0
+.end method""" + s[m.end():]
+open(f, "w").write(s)
+
+# Keyguard keeps fingerprint listening (and the FOD icon shown) while an incoming call or the secure camera occludes
+# the lock screen. While occluded, listen only if the bouncer is coming up, the occluding app asked for fingerprint,
+# or the device is dreaming (AOSP's UDFPS rule).
+f = one(sysui + "com/android/keyguard/KeyguardSecUpdateMonitorImpl.smali")
+s = open(f).read()
+assert "\n.method public final isKeyguardOccluded()Z\n" in s, "KeyguardSecUpdateMonitorImpl.isKeyguardOccluded"
+kum = open(one(sysui + "com/android/keyguard/KeyguardUpdateMonitor.smali")).read()
+for fld in ("mPrimaryBouncerIsOrWillBeShowing:Z", "mOccludingAppRequestingFp:Z", "mIsDreaming:Z"):
+    assert re.search(r"\n\.field public [^\n]*?\b%s\n" % re.escape(fld), kum), "KeyguardUpdateMonitor." + fld
+guard = """
+    invoke-virtual {p0}, Lcom/android/keyguard/KeyguardSecUpdateMonitorImpl;->isKeyguardOccluded()Z
+
+    move-result v0
+
+    if-eqz v0, :unica_occlusion_ok
+
+    iget-boolean v0, p0, Lcom/android/keyguard/KeyguardUpdateMonitor;->mPrimaryBouncerIsOrWillBeShowing:Z
+
+    if-nez v0, :unica_occlusion_ok
+
+    iget-boolean v0, p0, Lcom/android/keyguard/KeyguardUpdateMonitor;->mOccludingAppRequestingFp:Z
+
+    if-nez v0, :unica_occlusion_ok
+
+    iget-boolean v0, p0, Lcom/android/keyguard/KeyguardUpdateMonitor;->mIsDreaming:Z
+
+    if-nez v0, :unica_occlusion_ok
+
+    const-string v0, "KeyguardFingerprint"
+
+    const-string v1, "shouldListenForFingerprint ( return false, keyguard occluded and sensor is under the display )"
+
+    invoke-static {v0, v1}, Landroid/util/Log;->d(Ljava/lang/String;Ljava/lang/String;)I
+
+    const/4 v0, 0x0
+
+    return v0
+
+    :unica_occlusion_ok
+"""
+s, n = re.subn(r"(\.method public final shouldListenForFingerprint\(Z\)Z\n\s+\.locals (?:[2-9]|\d\d+)\n)",
+               lambda m: m.group(1) + guard, s)
+assert n == 1, "KeyguardSecUpdateMonitorImpl.shouldListenForFingerprint"
+open(f, "w").write(s)
+PYEOF
+                # Stock optical One UI: lighter keyguard blur and no keyguard scrim over the sensor with fingerprint
+                # unlock enabled (compiled out as false on the ultrasonic source)
+                DEVTYPE=""
+                for CANDIDATE in "$APKTOOL_DIR/system_ext/priv-app/SystemUI/SystemUI.apk"/smali*/com/android/systemui/util/DeviceType.smali; do
+                    [ -f "$CANDIDATE" ] && DEVTYPE="${CANDIDATE#"$APKTOOL_DIR/system_ext/priv-app/SystemUI/SystemUI.apk"/}" && break
+                done
+                [ -n "$DEVTYPE" ] || ABORT "DeviceType.smali not found in the source SystemUI (isOpticalFingerprintSupported)"
+                SMALI_PATCH "system_ext" "priv-app/SystemUI/SystemUI.apk" \
+                    "$DEVTYPE" "return" \
+                    "isOpticalFingerprintSupported()Z" "true"
+                unset DEVTYPE
+                LOG "- Applied ultrasonic -> optical fingerprint patches (Android 17)"
+
+                if [[ "$TARGET_FINGERPRINT_CONFIG_SENSOR" == *"no_delay_in_screen_off"* ]]; then
+                    LOGW "FP_FEATURE_NO_DELAY_IN_SCREEN_OFF is not ported to the Android 17 BiometricSetting, skipping"
+                fi
+                else
+                    # Other platforms / pre-One UI 9 sources keep the A36/r9s optical transplant:
+                    # the per-component FOD work (sysfs position path, UDFPS mask HBM layer, libui
+                    # gralloc bit 34) only exists for sm7125 (platform/sm7125/patches/fingerprint).
                 if [[ "$TARGET_OS_SINGLE_SYSTEM_IMAGE" == "qssi" ]]; then
                     ADD_TO_WORK_DIR "a36xqnaxx" "system" "system/bin/surfaceflinger" 0 2000 755 "u:object_r:surfaceflinger_exec:s0"
                     # Ensure IQtiComposer support (pre-API 36)
@@ -312,17 +569,13 @@ if [[ "$SOURCE_FINGERPRINT_CONFIG_SENSOR" != "$TARGET_FINGERPRINT_CONFIG_SENSOR"
 
                 ADD_TO_WORK_DIR "a36xqnaxx" "system" "system/priv-app/BiometricSetting/BiometricSetting.apk" 0 0 644 "u:object_r:system_file:s0"
 
-                if [[ "$TARGET_PLATFORM" == "sm7125" ]]; then
-                    APPLY_PATCH "system" "system/priv-app/BiometricSetting/BiometricSetting.apk" \
-                        "$MODPATH/fingerprint/optical_fod/BiometricSetting.apk/0002-Restore-legacy-face-enrollment-preview.patch"
-                fi
-
                 APPLY_PATCH "system" "system/framework/framework.jar" \
                     "$MODPATH/fingerprint/optical_fod/framework.jar/0001-Add-optical-FOD-support.patch"
                 APPLY_PATCH "system" "system/framework/services.jar" \
                     "$MODPATH/fingerprint/optical_fod/services.jar/0001-Add-optical-FOD-support.patch"
 #                APPLY_PATCH "system" "system/priv-app/SecSettings/SecSettings.apk" \
 #                    "$MODPATH/fingerprint/optical_fod/SecSettings.apk/0001-Add-optical-FOD-support.patch"
+                fi
 
                 if [[ "$TARGET_FINGERPRINT_CONFIG_SENSOR" == *"no_delay_in_screen_off"* ]]; then
                     APPLY_PATCH "system" "system/priv-app/BiometricSetting/BiometricSetting.apk" \
@@ -583,17 +836,28 @@ if [[ "$SOURCE_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE" != "$TARGET_LCD_CONFIG_HFR
             "smali_classes3/com/samsung/android/settings/display/SecDisplayUtils.smali" "replaceall" \
             "$SOURCE_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE" \
             "${TARGET_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE//none/}"
-     if [[ "$(GET_FINGERPRINT_SENSOR_TYPE "$TARGET_FINGERPRINT_CONFIG_SENSOR")" == "optical" ]]; then
-            SMALI_PATCH "system_ext" "priv-app/SystemUI/SystemUI.apk" \
-                "smali_classes2/com/android/systemui/keyguard/KeyguardViewMediatorHelperImpl\$\$ExternalSyntheticLambda0.smali" "replaceall" \
-                "60,120" \
-                "${TARGET_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE//none/}"
-     else
-            SMALI_PATCH "system_ext" "priv-app/SystemUI/SystemUI.apk" \
-                "smali_classes2/com/android/systemui/keyguard/KeyguardViewMediatorHelperImpl\$\$ExternalSyntheticLambda0.smali" "replaceall" \
-                "$SOURCE_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE" \
-                "${TARGET_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE//none/}"
-     fi
+        DECODE_APK "system_ext" "priv-app/SystemUI/SystemUI.apk"
+        # The keyguard wake-up refresh rate list lives in one of KeyguardViewMediatorHelperImpl's
+        # synthetic lambdas (their numbering differs between builds) and carries the supported
+        # rate list of whichever SystemUI is in the work dir: the source's
+        # $SOURCE_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE, or a donor's "60,120".
+        KEYGUARD_RATES_SMALI=""
+        for CANDIDATE in \
+                "$APKTOOL_DIR/system_ext/priv-app/SystemUI/SystemUI.apk"/smali*/com/android/systemui/keyguard/KeyguardViewMediatorHelperImpl\$\$ExternalSyntheticLambda*.smali; do
+            [ -f "$CANDIDATE" ] || continue
+            if grep -q -F -- "$SOURCE_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE" "$CANDIDATE" || \
+                    grep -q -F -- "60,120" "$CANDIDATE"; then
+                KEYGUARD_RATES_SMALI="$CANDIDATE"
+                break
+            fi
+        done
+        if [ -n "$KEYGUARD_RATES_SMALI" ]; then
+            sed -i "s|$SOURCE_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE|${TARGET_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE//none/}|g; s|60,120|${TARGET_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE//none/}|g" "$KEYGUARD_RATES_SMALI"
+            LOG "- Replaced the keyguard wake-up refresh rate list in ${KEYGUARD_RATES_SMALI##*/}"
+        else
+            LOGW "No keyguard wake-up refresh rate list found in SystemUI (KeyguardViewMediatorHelperImpl lambdas), skipping"
+        fi
+        unset KEYGUARD_RATES_SMALI CANDIDATE
 
     else
         # TODO handle this condition
